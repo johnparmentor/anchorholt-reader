@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Reader
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    name: Test and build ARM64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    outputs:
+      digest: ${{ steps.binary.outputs.digest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - id: binary
+        name: Test, build and start the packaged reader
+        env:
+          CGO_ENABLED: '0'
+          GOPROXY: 'off'
+          GOTOOLCHAIN: local
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --proto '=https' --proto-redir '=https' -fsSL --max-time 90 https://go.dev/dl/go1.27.5.linux-arm64.tar.gz -o go.tgz
+          echo '6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb  go.tgz' | sha256sum -c -
+          tar -xzf go.tgz
+          export PATH="$RUNNER_TEMP/go/bin:$PATH" GOROOT="$RUNNER_TEMP/go"
+          cd "$GITHUB_WORKSPACE"
+          test -z "$(gofmt -l main.go main_test.go)"
+          go test -count=1 ./...
+          go build -trimpath -buildvcs=false -o reader .
+          bash smoke.sh
+          cp "$GOROOT/LICENSE" GO-LICENSE
+          cp "$GOROOT/PATENTS" GO-PATENTS
+          echo "digest=$(sha256sum reader | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-arm64
+          path: |
+            reader
+            LICENSE
+            GO-LICENSE
+            GO-PATENTS
+          retention-days: 2
+          if-no-files-found: error
+  receipt:
+    name: sha256-${{ needs.build.outputs.digest }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - env:
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: '[[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]'
+  publish:
+    name: Publish ARM64 release
+    needs: [build, receipt]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: linux-arm64
+      - name: Verify and publish without executing the download
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v1\.[0-9]+\.[0-9]+$ ]]
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          echo "$DIGEST  reader" | sha256sum -c -
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)" = "$GITHUB_SHA"
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0] | select(.conclusion=="success") | .id')
+          test -n "$run"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" --jq '.jobs[] | select(.conclusion=="success") | .name' | grep -Fx "sha256-$DIGEST"
+          mv reader reader-linux-arm64
+          gh release create "$GITHUB_REF_NAME" reader-linux-arm64 LICENSE GO-LICENSE GO-PATENTS --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes "Linux ARM64 reader. SHA-256 $DIGEST"
