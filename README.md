@@ -41,4 +41,10 @@ The smoke test builds a scratch image and runs it as UID and GID 65532 without n
 
 The workflow builds and tests on hosted Linux ARM64. A version tag such as `v1.0.0` runs a separate publishing job that checks the executable digest and attaches `reader-linux-arm64` to a GitHub release. The binary needs executable permissions before building the image.
 
+## Roadmap
+
+Enable immutable GitHub releases for future versions. Stage the ARM64 binary and license files together, verify them, then publish. Keep the version tag protections in place.
+
+**Completion test.** Confirm GitHub reports the next published release as immutable. Verify its tag points to the reviewed commit, the downloaded binary matches both CI builds, and the deployment host accepts the release and passes its health check.
+
 Licensed under [Apache 2.0](LICENSE).
